@@ -1002,7 +1002,7 @@ bool RivePlayer::request_semantic_focus(int64_t p_id) {
 
 Dictionary RivePlayer::get_capabilities() {
     Dictionary result;
-    result["runtime_version"] = "0.1.502";
+    result["runtime_version"] = "0.1.832";
     result["layout"] = true;
     result["text"] = true;
 #ifdef WITH_RIVE_AUDIO

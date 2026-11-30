@@ -25,8 +25,8 @@ except OSError as exc:
 
 harfbuzz_dir = os.path.join(deps_dir, "harfbuzz-08d34675f64b")
 sheenbidi_dir = os.path.join(deps_dir, "sheenbidi")
-yoga_dir = os.path.join(deps_dir, "yoga-dd288d29db01")
-miniaudio_dir = os.path.join(deps_dir, "miniaudio")
+yoga_dir = os.path.join(deps_dir, "yoga-cbece6cbc19a")
+miniaudio_dir = os.path.join(deps_dir, "miniaudio-c0f61f670d98")
 libpng_dir = os.path.join(deps_dir, "libpng-1f1a50134680")
 zlib_dir = os.path.join(deps_dir, "zlib")
 libjpeg_dir = os.path.join(deps_dir, "libjpeg")
@@ -113,8 +113,8 @@ def install_dependency(name, url, sha256, target_dir, retries=4):
 
 install_dependency("HarfBuzz", "https://codeload.github.com/rive-app/harfbuzz/zip/08d34675f64b1ac4880f4f10c9fd474a56dd4399", "895da10ea61d204ce09c1d0bdca487eb580a0739ec25b0f44fa54fddddff1802", harfbuzz_dir)
 install_dependency("SheenBidi", "https://codeload.github.com/Tehreer/SheenBidi/zip/adfccc46504b1be37b8894f064121c56c31312f7", "53652cb962dae39bb58b0b9bfb07b7c60b1576631164ac40750b93d6471a26e3", sheenbidi_dir)
-install_dependency("Yoga", "https://codeload.github.com/rive-app/yoga/zip/dd288d29db01ba9da03d0c3684c00e6ae74e6e61", "25f1e7edda7b8dfff4dbd847d8306081dc0dbc67eee6912f44d9b5242ae5bbdd", yoga_dir)
-install_dependency("Miniaudio", "https://codeload.github.com/rive-app/miniaudio/zip/3a8b070f80e203a35ec763c5118da20805a90d5a", "1fd99f980c9d056c9dcfdee600ddddf3f1a62b955ebcdb422804adcaf7995df8", miniaudio_dir)
+install_dependency("Yoga", "https://codeload.github.com/rive-app/yoga/zip/cbece6cbc19a70f0c0d62e340a9a5e4a443eea57", "0750883eb60fb536cf7f58ea74c8d961eac05242b736f0dfee69fd97e4fcbe4b", yoga_dir)
+install_dependency("Miniaudio", "https://codeload.github.com/rive-app/miniaudio/zip/c0f61f670d986c367fa861aeadf953a933ed26ac", "b175f2cdefd7e47afa578fae554039e6930c32b0e6086b16b018b29b6dafcc32", miniaudio_dir)
 install_dependency("LibPNG", "https://codeload.github.com/glennrp/libpng/zip/1f1a501346800e9660d3039a6efbf90b685b5d97", "bcc332dc24968fddda33742ed52316fad3f96f53adaf6724d429152127c4d964", libpng_dir)
 install_dependency("ZLib", "https://codeload.github.com/madler/zlib/zip/51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf", "8be92f276c1280aa4f46a878008c7bf295b6ca8da0eb27b41e3666d894f0d32c", zlib_dir)
 install_dependency("LibJPEG", "https://codeload.github.com/rive-app/libjpeg/zip/2f995b502f6ea31cb130d93b5661bf468c114e19", "782a72878da3ecfce4619d72f15d1b60d8c38303f0a4bea4cf1391b202236369", libjpeg_dir)
@@ -317,14 +317,14 @@ elif rive_env["platform"] in ["windows", "linux", "android"]:
         
         rive_env.Append(LIBS=["d3d12", "dxgi", "d3dcompiler", "opengl32", "dxguid", "uuid"])
 
+        dx_headers = os.environ.get("DIRECTX_HEADERS_PATH")
         local_app_data = os.environ.get("LOCALAPPDATA")
-        if local_app_data:
+        if local_app_data and not dx_headers:
             godot_d3d_deps = os.path.join(local_app_data, "Godot", "build_deps", "agility_sdk", "build", "native", "include", "d3dx12")
             if os.path.exists(godot_d3d_deps):
                 print(f"RIVE: Using Godot D3D deps from {godot_d3d_deps}")
                 rive_env.Append(CPPPATH=[godot_d3d_deps])
 
-        dx_headers = os.environ.get("DIRECTX_HEADERS_PATH")
         if dx_headers:
             print(f"RIVE: Using DirectX Headers from {dx_headers}")
             rive_env.Append(CPPPATH=[

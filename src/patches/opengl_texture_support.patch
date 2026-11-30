@@ -1,180 +1,159 @@
 diff --git a/renderer/src/gl/render_buffer_gl_impl.cpp b/renderer/src/gl/render_buffer_gl_impl.cpp
-index 649f6e4..581f2f7 100644
+index 066fd99c3..e63b75bc9 100644
 --- a/renderer/src/gl/render_buffer_gl_impl.cpp
 +++ b/renderer/src/gl/render_buffer_gl_impl.cpp
-@@ -108,13 +108,7 @@ void RenderBufferGLImpl::onUnmap()
- #ifndef RIVE_WEBGL
+@@ -108,12 +108,5 @@ void RenderBufferGLImpl::onUnmap()
  bool RenderBufferGLImpl::canMapBuffer() const
  {
--    // WebGL doesn't support buffer mapping. Don't use it on ANGLE either since
--    // we don't trust ANGLE with features that haven't been validated by WebGL.
--    return !m_state->capabilities().isANGLESystemDriver &&
--           // NVIDIA gives performance warnings when mapping GL_STATIC_DRAW
--           // buffers.
--           !enums::is_flag_set(flags(),
--                               RenderBufferFlags::mappedOnceAtInitialization);
-+    return false;
+-  // WebGL doesn't support buffer mapping. Don't use it on ANGLE either since
+-  // we don't trust ANGLE with features that haven't been validated by WebGL.
+-  return !m_state->capabilities().isANGLESystemDriver &&
+-         // NVIDIA gives performance warnings when mapping GL_STATIC_DRAW
+-         // buffers.
+-         !enums::is_flag_set(
+-             flags(),
+-             RenderBufferFlags::mappedOnceAtInitialization);
++  return false;
  }
  #endif
- } // namespace rive::gpu
 diff --git a/renderer/src/gl/render_context_gl_impl.cpp b/renderer/src/gl/render_context_gl_impl.cpp
-index 1f0c904..2b6d168 100644
+index 6d15de0e6..25debc69b 100644
 --- a/renderer/src/gl/render_context_gl_impl.cpp
 +++ b/renderer/src/gl/render_context_gl_impl.cpp
-@@ -271,10 +271,14 @@ RenderContextGLImpl::RenderContextGLImpl(
-                                               std::size(colorRampSources),
-                                               m_capabilities);
-     m_colorRampProgram.link();
--    glUniformBlockBinding(
--        m_colorRampProgram,
--        glGetUniformBlockIndex(m_colorRampProgram, GLSL_FlushUniforms),
--        FLUSH_UNIFORM_BUFFER_IDX);
-+    {
-+        GLuint blockIndex =
-+            glGetUniformBlockIndex(m_colorRampProgram, GLSL_FlushUniforms);
-+        if (blockIndex != GL_INVALID_INDEX)
-+            glUniformBlockBinding(m_colorRampProgram,
-+                                  blockIndex,
-+                                  FLUSH_UNIFORM_BUFFER_IDX);
-+    }
+@@ -278,8 +278,9 @@ RenderContextGLImpl::RenderContextGLImpl(
+       m_capabilities);
+   m_colorRampProgram.link();
+-  glUniformBlockBinding(
+-      m_colorRampProgram,
+-      glGetUniformBlockIndex(m_colorRampProgram, GLSL_FlushUniforms),
+-      FLUSH_UNIFORM_BUFFER_IDX);
++  if (GLuint index = glGetUniformBlockIndex(m_colorRampProgram, GLSL_FlushUniforms);
++      index != GL_INVALID_INDEX)
++  {
++    glUniformBlockBinding(m_colorRampProgram, index, FLUSH_UNIFORM_BUFFER_IDX);
++  }
 
-     m_state->bindVAO(m_colorRampVAO);
-     glEnableVertexAttribArray(0);
-@@ -335,10 +339,14 @@ RenderContextGLImpl::RenderContextGLImpl(
-     glutils::Uniform1iByName(m_tessellateProgram,
-                              GLSL_gaussianIntegralTexture,
-                              GAUSSIAN_INTEGRAL_TEXTURE_IDX);
--    glUniformBlockBinding(
--        m_tessellateProgram,
--        glGetUniformBlockIndex(m_tessellateProgram, GLSL_FlushUniforms),
--        FLUSH_UNIFORM_BUFFER_IDX);
-+    {
-+        GLuint blockIndex =
-+            glGetUniformBlockIndex(m_tessellateProgram, GLSL_FlushUniforms);
-+        if (blockIndex != GL_INVALID_INDEX)
-+            glUniformBlockBinding(m_tessellateProgram,
-+                                  blockIndex,
-+                                  FLUSH_UNIFORM_BUFFER_IDX);
-+    }
-     if (!m_capabilities.ARB_shader_storage_buffer_object)
-     {
-         // Our GL driver doesn't support storage buffers. We polyfill these
-@@ -912,42 +920,13 @@ protected:
+   m_state->bindVAO(m_colorRampVAO);
+@@ -353,8 +354,9 @@ RenderContextGLImpl::RenderContextGLImpl(
+       GLSL_gaussianIntegralTexture,
+       GAUSSIAN_INTEGRAL_TEXTURE_IDX);
+-  glUniformBlockBinding(
+-      m_tessellateProgram,
+-      glGetUniformBlockIndex(m_tessellateProgram, GLSL_FlushUniforms),
+-      FLUSH_UNIFORM_BUFFER_IDX);
++  if (GLuint index = glGetUniformBlockIndex(m_tessellateProgram, GLSL_FlushUniforms);
++      index != GL_INVALID_INDEX)
++  {
++    glUniformBlockBinding(m_tessellateProgram, index, FLUSH_UNIFORM_BUFFER_IDX);
++  }
+   if (!m_capabilities.ARB_shader_storage_buffer_object)
+   {
+@@ -944,42 +946,10 @@ protected:
+   }
 
-     void* onMapBuffer(int bufferIdx, size_t mapSizeInBytes) override
-     {
+-  void* onMapBuffer(int bufferIdx, size_t mapSizeInBytes) override
+-  {
 -#ifndef RIVE_WEBGL
--        // WebGL doesn't support buffer mapping. Don't use it on ANGLE either
--        // since we don't trust ANGLE with features that haven't been validated
--        // by WebGL.
--        if (!m_state->capabilities().isANGLESystemDriver)
--        {
--            m_state->bindBuffer(m_target, m_bufferID);
--            return glMapBufferRange(m_target,
--                                    0,
--                                    mapSizeInBytes,
--                                    GL_MAP_WRITE_BIT |
--                                        GL_MAP_INVALIDATE_BUFFER_BIT);
--        }
--        else
+-    // WebGL doesn't support buffer mapping. Don't use it on ANGLE either
+-    // since we don't trust ANGLE with features that haven't been validated
+-    // by WebGL.
+-    if (!m_state->capabilities().isANGLESystemDriver)
+-    {
+-      m_state->bindBuffer(m_target, m_bufferID);
+-      return glMapBufferRange(
+-          m_target,
+-          0,
+-          mapSizeInBytes,
+-          GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+-    }
+-    else
 -#endif
--        {
--            return shadowBuffer();
--        }
-+        return shadowBuffer();
-     }
+-    {
+-      return shadowBuffer();
+-    }
+-  }
++  void* onMapBuffer(int, size_t) override { return shadowBuffer(); }
 
-     void onUnmapAndSubmitBuffer(int bufferIdx, size_t mapSizeInBytes) override
-     {
-         m_state->bindBuffer(m_target, m_bufferID);
+-  void onUnmapAndSubmitBuffer(int bufferIdx, size_t mapSizeInBytes) override
++  void onUnmapAndSubmitBuffer(int, size_t mapSizeInBytes) override
+   {
+     m_state->bindBuffer(m_target, m_bufferID);
 -#ifndef RIVE_WEBGL
--        // WebGL doesn't support buffer mapping. Don't use it on ANGLE either
--        // since we don't trust ANGLE with features that haven't been validated
--        // by WebGL.
--        if (!m_state->capabilities().isANGLESystemDriver)
--        {
--            glUnmapBuffer(m_target);
--        }
--        else
+-    // WebGL doesn't support buffer mapping. Don't use it on ANGLE either
+-    // since we don't trust ANGLE with features that haven't been validated
+-    // by WebGL.
+-    if (!m_state->capabilities().isANGLESystemDriver)
+-    {
+-      glUnmapBuffer(m_target);
+-    }
+-    else
 -#endif
--        {
--            glBufferSubData(m_target, 0, mapSizeInBytes, shadowBuffer());
--        }
-+        glBufferSubData(m_target, 0, mapSizeInBytes, shadowBuffer());
-     }
+-    {
+-      glBufferSubData(m_target, 0, mapSizeInBytes, shadowBuffer());
+-    }
++    glBufferSubData(m_target, 0, mapSizeInBytes, shadowBuffer());
+   }
 
-     const GLenum m_target;
-@@ -1191,9 +1170,14 @@ void RenderContextGLImpl::FeatherAtlasProgram::compile(
-                                      capabilities);
-     m_program.link();
-     state->bindProgram(m_program);
--    glUniformBlockBinding(m_program,
--                          glGetUniformBlockIndex(m_program, GLSL_FlushUniforms),
--                          FLUSH_UNIFORM_BUFFER_IDX);
-+    {
-+        GLuint blockIndex =
-+            glGetUniformBlockIndex(m_program, GLSL_FlushUniforms);
-+        if (blockIndex != GL_INVALID_INDEX)
-+            glUniformBlockBinding(m_program,
-+                                  blockIndex,
-+                                  FLUSH_UNIFORM_BUFFER_IDX);
-+    }
-     glutils::Uniform1iByName(m_program,
-                              GLSL_tessVertexTexture,
-                              TESS_VERTEX_TEXTURE_IDX);
-@@ -1838,9 +1822,11 @@ bool RenderContextGLImpl::DrawProgram::advanceCreation(
-     }
+@@ -1276,8 +1246,9 @@ void RenderContextGLImpl::FeatherAtlasProgram::compile(
+   m_program.link();
+   state->bindProgram(m_program);
+-  glUniformBlockBinding(
+-      m_program,
+-      glGetUniformBlockIndex(m_program, GLSL_FlushUniforms),
+-      FLUSH_UNIFORM_BUFFER_IDX);
++  if (GLuint index = glGetUniformBlockIndex(m_program, GLSL_FlushUniforms);
++      index != GL_INVALID_INDEX)
++  {
++    glUniformBlockBinding(m_program, index, FLUSH_UNIFORM_BUFFER_IDX);
++  }
+   glutils::Uniform1iByName(
+       m_program,
+@@ -1943,8 +1914,9 @@ bool RenderContextGLImpl::DrawProgram::advanceCreation(
 
-     m_state->bindProgram(m_id);
--    glUniformBlockBinding(m_id,
--                          glGetUniformBlockIndex(m_id, GLSL_FlushUniforms),
--                          FLUSH_UNIFORM_BUFFER_IDX);
-+    {
-+        GLuint blockIndex = glGetUniformBlockIndex(m_id, GLSL_FlushUniforms);
-+        if (blockIndex != GL_INVALID_INDEX)
-+            glUniformBlockBinding(m_id, blockIndex, FLUSH_UNIFORM_BUFFER_IDX);
-+    }
+   m_state->bindProgram(m_id);
+-  glUniformBlockBinding(
+-      m_id,
+-      glGetUniformBlockIndex(m_id, GLSL_FlushUniforms),
+-      FLUSH_UNIFORM_BUFFER_IDX);
++  if (GLuint index = glGetUniformBlockIndex(m_id, GLSL_FlushUniforms);
++      index != GL_INVALID_INDEX)
++  {
++    glUniformBlockBinding(m_id, index, FLUSH_UNIFORM_BUFFER_IDX);
++  }
 
-     const bool isImageDraw = gpu::DrawTypeIsImageDraw(drawType);
-     const bool isTessellationDraw = is_tessellation_draw(drawType);
-@@ -3331,6 +3317,15 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
-     assert(capabilities.isGLES == static_cast<bool>(GLAD_GL_version_es));
+   const bool isImageDraw = gpu::DrawTypeIsImageDraw(drawType);
+@@ -3562,4 +3534,13 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
  #endif
 
-+    const bool useGodotCompatibilityProfile =
-+        !capabilities.isGLES && !capabilities.isContextVersionAtLeast(4, 2);
-+    if (useGodotCompatibilityProfile)
-+    {
-+        capabilities.isGLES = true;
-+        capabilities.contextVersionMajor = 3;
-+        capabilities.contextVersionMinor = 0;
-+    }
++  const bool useGodotCompatibilityProfile =
++      !capabilities.isGLES && !capabilities.isContextVersionAtLeast(4, 2);
++  if (useGodotCompatibilityProfile)
++  {
++    capabilities.isGLES = true;
++    capabilities.contextVersionMajor = 3;
++    capabilities.contextVersionMinor = 0;
++  }
 +
-     if (!capabilities.isAdreno ||
-         !sscanf(rendererString, "Adreno (TM) %d", &capabilities.adrenoSeries))
+   if (!capabilities.isAdreno || !scanVersion(
+                                     rendererString,
+@@ -3624,5 +3605,5 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
+   {
+     // ETC2 is mandatory in GLES 3.0+.
+-    capabilities.supportsETC2 = true;
++    capabilities.supportsETC2 = !useGodotCompatibilityProfile;
+     if (capabilities.isContextVersionAtLeast(3, 1))
      {
-@@ -3389,7 +3384,7 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
-     if (capabilities.isGLES)
-     {
-         // ETC2 is mandatory in GLES 3.0+.
--        capabilities.supportsETC2 = true;
-+        capabilities.supportsETC2 = !useGodotCompatibilityProfile;
-         if (capabilities.isContextVersionAtLeast(3, 1))
-         {
-             capabilities.ARB_shader_storage_buffer_object = true;
-@@ -3639,6 +3634,15 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
-     }
+@@ -3872,4 +3853,13 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
  #endif // RIVE_WEBGL
 
-+    if (useGodotCompatibilityProfile)
-+    {
-+        capabilities.ARB_shader_storage_buffer_object = false;
-+        capabilities.OES_shader_image_atomic = false;
-+        capabilities.ARB_shader_image_load_store = false;
-+        capabilities.EXT_base_instance = false;
-+        capabilities.ANGLE_base_vertex_base_instance_shader_builtin = false;
-+    }
++  if (useGodotCompatibilityProfile)
++  {
++    capabilities.ARB_shader_storage_buffer_object = false;
++    capabilities.OES_shader_image_atomic = false;
++    capabilities.ARB_shader_image_load_store = false;
++    capabilities.EXT_base_instance = false;
++    capabilities.ANGLE_base_vertex_base_instance_shader_builtin = false;
++  }
 +
-     if (capabilities.ARB_shader_storage_buffer_object)
-     {
-         const bool storageBuffersAreCore =
+   if (capabilities.ARB_shader_storage_buffer_object)
+   {

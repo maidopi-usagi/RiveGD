@@ -1,151 +1,174 @@
 diff --git a/include/rive/text/raw_text_input.hpp b/include/rive/text/raw_text_input.hpp
+index 6c297507a..117476f18 100644
 --- a/include/rive/text/raw_text_input.hpp
 +++ b/include/rive/text/raw_text_input.hpp
-@@ -150,6 +150,11 @@ public:
-     std::string selectedText() const;
-     void text(std::string value);
-     void textPreserveCursor(std::string value);
-+    void composition(const std::string& value, uint32_t start, uint32_t length);
-+    void cancelComposition();
-+    bool isComposing() const { return m_composing; }
-+    std::string committedText() const;
-+    Cursor committedCursor() const { return m_composing ? m_compositionCursor : m_cursor; }
-     // Length of the input text.
-     size_t length() const;
+@@ -209,4 +209,12 @@ public:
+   void text(std::string value);
+   void textPreserveCursor(std::string value);
++  void composition(const std::string& value, uint32_t start, uint32_t length);
++  void cancelComposition();
++  bool isComposing() const { return m_composing; }
++  std::string committedText() const;
++  Cursor committedCursor() const
++  {
++    return m_composing ? m_compositionCursor : m_cursor;
++  }
+   // Length of the input text.
+   size_t length() const;
+@@ -289,4 +297,7 @@ private:
 
-@@ -204,6 +209,9 @@ private:
-     void flag(Flags mask);
-
-     Cursor m_cursor;
-+    bool m_composing = false;
-+    Cursor m_compositionCursor = Cursor::zero();
-+    std::vector<Unichar> m_compositionOriginal;
-     TextRun m_textRun;
-     ShapePaintPath m_textPath;
-     ShapePaintPath m_selectedTextPath;
+   Cursor m_cursor;
++  bool m_composing = false;
++  Cursor m_compositionCursor = Cursor::zero();
++  std::vector<Unichar> m_compositionOriginal;
+   TextRun m_textRun;
+   ShapePaintPath m_textPath;
 diff --git a/src/text/raw_text_input.cpp b/src/text/raw_text_input.cpp
+index 37a2a6b12..996e3f129 100644
 --- a/src/text/raw_text_input.cpp
 +++ b/src/text/raw_text_input.cpp
-@@ -114,6 +114,7 @@ void RawTextInput::erase()
-
- void RawTextInput::insert(Unichar codePoint)
+@@ -146,4 +146,5 @@ bool RawTextInput::insert(const std::string& text)
+ bool RawTextInput::insertCodePoints(Span<const Unichar> codePoints)
  {
-+    cancelComposition();
-     Cursor startingCursor = m_cursor;
-     erase();
-
-@@ -130,6 +131,7 @@ void RawTextInput::insert(Unichar codePoint)
-
- void RawTextInput::insert(const std::string& text)
- {
-+    cancelComposition();
-     Cursor startingCursor = m_cursor;
-     erase();
-
-@@ -934,6 +936,7 @@ void RawTextInput::setTextPrivate(std::string value)
-
++  cancelComposition();
+   size_t count = fittingCount(codePoints);
+   if (count == 0 && !codePoints.empty())
+@@ -1385,4 +1386,5 @@ void RawTextInput::setTextPrivate(const std::string& value)
  void RawTextInput::text(std::string value)
  {
-+    cancelComposition();
-     Cursor startingCursor = m_cursor;
-     setTextPrivate(value);
-     auto position = CursorPosition::zero();
-@@ -944,6 +947,7 @@ void RawTextInput::text(std::string value)
-
++  cancelComposition();
+   setTextPrivate(value);
+   auto position = CursorPosition::zero();
+@@ -1400,4 +1402,5 @@ void RawTextInput::text(std::string value)
  void RawTextInput::textPreserveCursor(std::string value)
  {
-+    cancelComposition();
-     Cursor startingCursor = m_cursor;
-     m_idealCursorX = -1.0f;
-     setTextPrivate(value);
-@@ -957,6 +961,55 @@ void RawTextInput::textPreserveCursor(std::string value)
-     captureJournalEntry(startingCursor);
++  cancelComposition();
+   Cursor startingCursor = m_cursor;
+   m_idealCursorX = -1.0f;
+@@ -1412,4 +1415,72 @@ void RawTextInput::textPreserveCursor(std::string value)
  }
 
-+void RawTextInput::composition(const std::string& value,
-+                               uint32_t start,
-+                               uint32_t length)
++void RawTextInput::composition(
++    const std::string& value,
++    uint32_t start,
++    uint32_t length)
 +{
-+    if (value.empty())
-+    {
-+        cancelComposition();
-+        return;
-+    }
-+    if (!m_composing)
-+    {
-+        m_compositionOriginal = m_text;
-+        m_compositionCursor = m_cursor;
-+        m_composing = true;
-+    }
-+    std::vector<Unichar> preview;
-+    const uint8_t* ptr = reinterpret_cast<const uint8_t*>(value.c_str());
-+    while (*ptr) preview.push_back(UTF::NextUTF8(&ptr));
-+    m_text = m_compositionOriginal;
-+    if (m_text.empty()) m_text.push_back(zeroWidthSpace);
-+    const size_t limit = m_text.size() - 1;
-+    const size_t first = std::min(size_t(m_compositionCursor.first().codePointIndex()), limit);
-+    const size_t last = std::min(size_t(m_compositionCursor.last().codePointIndex()), limit);
-+    m_text.erase(m_text.begin() + first, m_text.begin() + last);
-+    m_text.insert(m_text.begin() + first, preview.begin(), preview.end());
-+    const size_t anchor = std::min(size_t(start), preview.size());
-+    const size_t extent = anchor + std::min(size_t(length), preview.size() - anchor);
-+    m_cursor = Cursor(CursorPosition(uint32_t(first + anchor)), CursorPosition(uint32_t(first + extent)));
-+    m_idealCursorX = -1.0f;
-+    flag(Flags::shapeDirty | Flags::measureDirty | Flags::selectionDirty);
++  if (value.empty())
++  {
++    cancelComposition();
++    return;
++  }
++  if (!m_composing)
++  {
++    m_compositionOriginal = m_text;
++    m_compositionCursor = m_cursor;
++    m_composing = true;
++  }
++
++  std::vector<Unichar> preview;
++  const auto* ptr = reinterpret_cast<const uint8_t*>(value.data());
++  const auto* end = ptr + value.size();
++  while (ptr < end && *ptr)
++  {
++    preview.push_back(UTF::NextUTF8(&ptr, end));
++  }
++
++  m_text = m_compositionOriginal;
++  if (m_text.empty())
++  {
++    m_text.push_back(zeroWidthSpace);
++  }
++  const auto first = textIndex(m_compositionCursor.first());
++  const auto last = textIndex(m_compositionCursor.last());
++  spliceText(first, last - first, preview);
++  const auto anchor = std::min(size_t(start), preview.size());
++  const auto extent = anchor + std::min(size_t(length), preview.size() - anchor);
++  m_cursor = Cursor(
++      CursorPosition(uint32_t(first + anchor)),
++      CursorPosition(uint32_t(first + extent)));
++  m_idealCursorX = -1.0f;
++  reshapeAll();
 +}
 +
 +void RawTextInput::cancelComposition()
 +{
-+    if (!m_composing) return;
-+    m_text = std::move(m_compositionOriginal);
-+    m_cursor = m_compositionCursor;
-+    m_composing = false;
-+    m_idealCursorX = -1.0f;
-+    flag(Flags::shapeDirty | Flags::measureDirty | Flags::selectionDirty);
++  if (!m_composing)
++  {
++    return;
++  }
++  m_text = std::move(m_compositionOriginal);
++  m_cursor = m_compositionCursor;
++  m_composing = false;
++  m_idealCursorX = -1.0f;
++  reshapeAll();
 +}
 +
 +std::string RawTextInput::committedText() const
 +{
-+    if (!m_composing) return text();
-+    return m_compositionOriginal.size() <= 1 ? std::string() :
-+        encodeCodePoints(Span<const Unichar>(m_compositionOriginal.data(), m_compositionOriginal.size() - 1));
++  if (!m_composing)
++  {
++    return text();
++  }
++  return m_compositionOriginal.size() <= 1
++             ? std::string()
++             : encodeCodePoints(Span<const Unichar>(
++                   m_compositionOriginal.data(),
++                   m_compositionOriginal.size() - 1));
 +}
 +
  size_t RawTextInput::length() const
  {
-     if (empty())
 diff --git a/src/text/text_input.cpp b/src/text/text_input.cpp
+index d366d90f6..aaaaff3f7 100644
 --- a/src/text/text_input.cpp
 +++ b/src/text/text_input.cpp
-@@ -453,7 +453,7 @@ static KeyModifiers systemModifier()
- {
+@@ -539,5 +539,5 @@ void TextInput::syncDisplayedTextFromSource(bool preserveCursor)
+ #ifdef WITH_RIVE_TEXT
+   std::string nextDisplayText = displayedText();
+-  if (m_rawTextInput.text() == nextDisplayText)
++  if (m_rawTextInput.committedText() == nextDisplayText)
+   {
+     return;
+@@ -602,5 +602,6 @@ static KeyModifiers systemModifier()
  #if defined(__EMSCRIPTEN__)
-     return isWindowsBrowser() ? KeyModifiers::ctrl : KeyModifiers::meta;
+   return isWindowsBrowser() ? KeyModifiers::ctrl : KeyModifiers::meta;
 -#elif defined(RIVE_WINDOWS)
-+#elif defined(RIVE_WINDOWS) || defined(_WIN32) || defined(__linux__) || defined(__ANDROID__)
-     return KeyModifiers::ctrl;
++#elif defined(RIVE_WINDOWS) || defined(_WIN32) || defined(__linux__) || \
++    defined(__ANDROID__)
+   return KeyModifiers::ctrl;
  #else
-     return KeyModifiers::meta;
-@@ -508,6 +508,7 @@ bool TextInput::keyInput(Key value,
-                          bool isRepeat)
+@@ -658,4 +659,8 @@ bool TextInput::keyInput(
  {
  #ifdef WITH_RIVE_TEXT
-+    if (m_rawTextInput.isComposing()) return true;
-     if (isPressed)
-     {
-         switch (value)
-@@ -665,6 +666,7 @@ void TextInput::blurred()
++  if (m_rawTextInput.isComposing())
++  {
++    return true;
++  }
+   if (isPressed)
+   {
+@@ -757,4 +762,9 @@ bool TextInput::textInput(const std::string& value)
  {
-     m_focused = false;
  #ifdef WITH_RIVE_TEXT
++  if (m_rawTextInput.isComposing())
++  {
 +    m_rawTextInput.cancelComposition();
-     m_rawTextInput.clearSelection();
++    markShapeDirty();
++  }
+   m_caretPlaced = true;
+   std::string textToInsert = multiline() ? value : strippedLineBreaks(value);
+@@ -833,4 +843,9 @@ void TextInput::blurred()
+   m_focused = false;
+ #ifdef WITH_RIVE_TEXT
++  if (m_rawTextInput.isComposing())
++  {
++    m_rawTextInput.cancelComposition();
++    markShapeDirty();
++  }
+   m_rawTextInput.clearSelection();
  #endif
-     markPaintDirty();
-@@ -824,5 +826,6 @@ bool TextInput::worldToLocalWithViewport(Vec2D worldPosition,
- void TextInput::startDrag(Vec2D worldPosition)
+@@ -1001,4 +1016,5 @@ void TextInput::startDrag(Vec2D worldPosition)
  {
  #ifdef WITH_RIVE_TEXT
-+    m_rawTextInput.cancelComposition();
-     m_isDragging = true;
-     m_lastDragWorldPosition = worldPosition;
++  m_rawTextInput.cancelComposition();
+   m_isDragging = true;
+   m_caretPlaced = true;

@@ -21,9 +21,6 @@ public:
     ~RiveSVGDrawable() {}
     
     uint16_t coreType() const override { return rive::Drawable::typeKey; }
-    bool isTypeOf(uint16_t typeKey) const override {
-        return typeKey == rive::Drawable::typeKey || rive::Drawable::isTypeOf(typeKey);
-    }
 
     rive::Core* clone() const override {
         auto newObj = new RiveSVGDrawable();

@@ -15,7 +15,6 @@ enum class RiveRecordedCommandType {
     DRAW_IMAGE,
     DRAW_IMAGE_MESH,
     DRAW_IMAGE_MESH_INSTANCED,
-    APPLY_LAYER_MASK,
     MODULATE_OPACITY,
     MODULATE_COLOR,
 };
@@ -31,7 +30,6 @@ struct RiveRecordedCommand {
     float opacity = 1.0f;
     float additiveness = 0.0f;
     rive::StrokeParams stroke;
-    rive::LayerMaskMode mask_mode = rive::LayerMaskMode::alpha;
     rive::ColorInt color = 0xffffffff;
     bool replace_color = false;
     rive::rcp<rive::RenderBuffer> vertices;
@@ -164,17 +162,6 @@ public:
         const auto data = p_instances->instanceData();
         command.instance_data.assign(data.begin(), data.end());
         command.instance_source = std::move(p_instances);
-        commands.push_back(std::move(command));
-    }
-
-    void applyLayerMask(const rive::RenderImage *p_mask, rive::ImageSampler p_sampler,
-                        rive::LayerMaskMode p_mode) override {
-        if (!p_mask) return;
-        RiveRecordedCommand command;
-        command.type = RiveRecordedCommandType::APPLY_LAYER_MASK;
-        command.image = rive::ref_rcp(const_cast<rive::RenderImage *>(p_mask));
-        command.sampler = p_sampler;
-        command.mask_mode = p_mode;
         commands.push_back(std::move(command));
     }
 
@@ -323,9 +310,6 @@ void RiveDrawable::replay_draw_commands(rive::Renderer *renderer) const {
                                                      command.vertex_count, command.index_count,
                                                      std::move(instances));
                 }
-                break;
-            case RiveRecordedCommandType::APPLY_LAYER_MASK:
-                renderer->applyLayerMask(command.image.get(), command.sampler, command.mask_mode);
                 break;
             case RiveRecordedCommandType::MODULATE_OPACITY:
                 renderer->modulateOpacity(command.opacity);
