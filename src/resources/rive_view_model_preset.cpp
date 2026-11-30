@@ -1,8 +1,54 @@
 #include "rive_view_model_preset.h"
 #include "../rive_variant_utils.h"
 #include <godot_cpp/core/class_db.hpp>
-#include <vector>
-#include <algorithm>
+#include <godot_cpp/core/error_macros.hpp>
+
+String RiveViewModelPreset::RestorePaths::translate(const String &p_path, bool p_to_saved) const {
+    if (list_indices.is_empty() || p_path.is_empty()) return p_path;
+    const PackedStringArray segments = p_path.split(".");
+    String source;
+    String target;
+    for (int i = 0; i < segments.size(); ++i) {
+        const String segment = segments[i];
+        String mapped = segment;
+        if (const auto *indices = list_indices.getptr(p_to_saved ? source : target)) {
+            if (!segment.is_valid_int()) return String();
+            const int64_t index = segment.to_int();
+            if (index < 0 || index > INT32_MAX) return String();
+            const int64_t next = p_to_saved ? indices->find(static_cast<int32_t>(index)) :
+                    (index < indices->size() ? (*indices)[index] : -1);
+            if (next < 0) return String();
+            mapped = String::num_int64(next);
+        }
+        if (i) {
+            source += ".";
+            target += ".";
+        }
+        source += segment;
+        target += mapped;
+    }
+    return target;
+}
+
+bool RiveViewModelPreset::RestorePaths::replace_branch(const String &p_path, const RestorePaths &p_branch) {
+    if (list_indices.is_empty() && p_branch.list_indices.is_empty()) return false;
+    const String prefix = p_path + String(".");
+    PackedStringArray replaced;
+    for (const auto &entry : list_indices) {
+        if (entry.key == p_path || entry.key.begins_with(prefix)) replaced.push_back(entry.key);
+    }
+    for (int i = 0; i < replaced.size(); ++i) list_indices.erase(replaced[i]);
+    for (const auto &entry : p_branch.list_indices) {
+        list_indices[entry.key.is_empty() ? p_path : prefix + entry.key] = entry.value;
+    }
+    return !replaced.is_empty();
+}
+
+void RiveViewModelPreset::_warn_restore(PackedStringArray *p_warnings, const String &p_path, const String &p_message) {
+    if (!p_warnings) return;
+    if (p_warnings->size() < 16) p_warnings->push_back(p_path + String(": ") + p_message);
+    else if (p_warnings->size() == 16) p_warnings->push_back("More saved ViewModel settings could not be restored.");
+}
 
 void RiveViewModelPreset::_bind_methods() {
     ClassDB::bind_static_method(get_class_static(), D_METHOD("from_instance", "instance"), &RiveViewModelPreset::from_instance);
@@ -34,73 +80,129 @@ void RiveViewModelPreset::set_values(const Dictionary &p_values) {
 }
 
 Ref<RiveViewModelInstance> RiveViewModelPreset::instantiate(const Ref<RiveFile> &p_file, const String &p_artboard_name) const {
-    std::unordered_set<const RiveViewModelPreset *> active;
-    auto result = instantiate_recursive(p_file, p_artboard_name, String(), active, 0);
+    RestoreContext context{p_file, false};
+    RestorePaths paths;
+    auto result = instantiate_recursive(context, p_artboard_name, String(), String(), paths);
     if (result.is_null()) WARN_PRINT("Invalid RiveViewModelPreset: check schema, instance selection, values, or reference cycles.");
     return result;
 }
 
-Ref<RiveViewModelInstance> RiveViewModelPreset::instantiate_recursive(const Ref<RiveFile> &p_file,
-        const String &p_artboard, const String &p_inferred_model,
-        std::unordered_set<const RiveViewModelPreset *> &p_active, int p_depth) const {
-    if (p_file.is_null() || p_depth > 32 || p_active.count(this)) return nullptr;
-    p_active.insert(this);
+Ref<RiveViewModelInstance> RiveViewModelPreset::_restore(const Ref<RiveFile> &p_file, const String &p_artboard,
+        RestorePaths &r_paths, PackedStringArray *p_warnings) const {
+    RestoreContext context{p_file, true, p_warnings};
+    return instantiate_recursive(context, p_artboard, String(), "View Model Preset", r_paths);
+}
+
+bool RiveViewModelPreset::RestoreContext::apply_list(const Ref<RiveViewModelList> &p_list, const Array &p_presets,
+        const String &p_path, const String &p_label, RestorePaths &r_paths) {
+    RestorePaths branch;
+    const auto keep_original = [&](const String &p_reason) {
+        if (!recover) return false;
+        _warn_restore(warnings, p_label, p_reason);
+        RestorePaths blocked;
+        blocked.list_indices[""] = PackedInt32Array();
+        r_paths.replace_branch(p_path, blocked);
+        return true;
+    };
+    if (p_list.is_null()) return keep_original("saved list path does not exist or is no longer a list.");
+    const bool use_artboard_model = active.empty();
+    if ((recover || use_artboard_model) && p_presets.size() > 1000) {
+        return keep_original("saved list exceeds the item limit; kept the original list.");
+    }
+    const auto initial = use_artboard_model ? Ref<RiveViewModelInstance>() : p_list->get_item(0);
+    const String inferred = initial.is_valid() ? initial->get_view_model_name() : String();
+    Array items;
+    PackedInt32Array indices;
+    for (int i = 0; i < p_presets.size(); ++i) {
+        const String label = p_label + String("[") + String::num_int64(i) + "]";
+        const Ref<RiveViewModelPreset> preset = p_presets[i].get_type() == Variant::OBJECT ?
+                Ref<RiveViewModelPreset>(p_presets[i]) : Ref<RiveViewModelPreset>();
+        RestorePaths item_paths;
+        const auto item = preset.is_valid() && (use_artboard_model || !preset->view_model_name.is_empty() || !inferred.is_empty()) ?
+                preset->instantiate_recursive(*this, String(), inferred, label, item_paths) : Ref<RiveViewModelInstance>();
+        if (item.is_null()) {
+            if (!recover) return false;
+            _warn_restore(warnings, label, "skipped an item with an unavailable ViewModel or invalid preset.");
+            indices.push_back(-1);
+            continue;
+        }
+        const int index = items.size();
+        indices.push_back(index);
+        branch.replace_branch(String::num_int64(index), item_paths);
+        items.push_back(item);
+    }
+    if (!p_presets.is_empty() && items.is_empty()) return keep_original("no saved items could be restored; kept the original list.");
+    if (!p_list->set_items(items)) return keep_original("could not replace the list; kept the original list.");
+    if (items.size() != p_presets.size()) branch.list_indices[""] = indices;
+    r_paths.replace_branch(p_path, branch);
+    return true;
+}
+
+Ref<RiveViewModelInstance> RiveViewModelPreset::instantiate_recursive(RestoreContext &p_context,
+        const String &p_artboard, const String &p_inferred_model, const String &p_label, RestorePaths &r_paths) const {
+    if (p_context.file.is_null() || p_context.active.size() > 32 || !p_context.active.insert(this).second) return nullptr;
     struct RemoveActive {
         std::unordered_set<const RiveViewModelPreset *> &active;
         const RiveViewModelPreset *preset;
         ~RemoveActive() { active.erase(preset); }
-    } remove{p_active, this};
+    } remove{p_context.active, this};
     const String model = view_model_name.is_empty() ? p_inferred_model : view_model_name;
-    Ref<RiveViewModelInstance> result = model.is_empty() ?
-            p_file->instantiate_view_model_for_artboard(p_artboard, instance_name, instance_index, blank) :
-            p_file->instantiate_view_model(model, instance_name, instance_index, blank);
+    const auto instantiate_base = [&](const String &p_name, int p_index) {
+        return model.is_empty() ? p_context.file->instantiate_view_model_for_artboard(p_artboard, p_name, p_index, blank) :
+                p_context.file->instantiate_view_model(model, p_name, p_index, blank);
+    };
+    auto result = instantiate_base(instance_name, instance_index);
+    if (result.is_null() && p_context.recover && (!instance_name.is_empty() || instance_index >= 0)) {
+        result = instantiate_base(String(), -1);
+        if (result.is_valid()) _warn_restore(p_context.warnings, p_label, "saved instance unavailable; used the model's default instance.");
+    }
     if (result.is_null()) return nullptr;
 
-    std::vector<std::pair<String, Variant>> parent_first_overrides;
+    Dictionary overrides;
     const Array keys = values.keys();
-    Dictionary canonical_keys;
     for (int64_t i = 0; i < keys.size(); ++i) {
-        if (keys[i].get_type() != Variant::STRING && keys[i].get_type() != Variant::STRING_NAME) return nullptr;
-        const String path = RiveViewModelInstance::canonicalize_property_path(keys[i]);
-        if (path.is_empty() || canonical_keys.has(path)) return nullptr;
-        canonical_keys[path] = true;
-        parent_first_overrides.emplace_back(path, values[keys[i]]);
-    }
-    std::sort(parent_first_overrides.begin(), parent_first_overrides.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
-    for (const auto &entry : parent_first_overrides) {
-        const Dictionary info = result->get_property_info(entry.first);
-        if (info.is_empty() || String(info["type"]) == "trigger" || bool(info["read_only"])) return nullptr;
-        const Variant &value = entry.second;
-        if (value.get_type() == Variant::OBJECT) {
-            Ref<RiveViewModelPreset> child = value;
-            if (child.is_valid()) {
-                auto previous = result->get_view_model_property(entry.first);
-                if (previous.is_null()) return nullptr;
-                auto instantiated = child->instantiate_recursive(p_file, String(), previous->get_view_model_name(), p_active, p_depth + 1);
-                if (instantiated.is_null() || !result->replace_view_model(entry.first, instantiated)) return nullptr;
-                continue;
-            }
-            Ref<Resource> resource = value;
-            if (static_cast<Object *>(value) && resource.is_null()) return nullptr;
+        const Variant key = keys[i];
+        const String path = key.get_type() == Variant::STRING || key.get_type() == Variant::STRING_NAME ?
+                RiveViewModelInstance::canonicalize_property_path(key) : String();
+        if (path.is_empty() || overrides.has(path)) {
+            if (!p_context.recover) return nullptr;
+            _warn_restore(p_context.warnings, p_label, "skipped an invalid or duplicate property path.");
+            continue;
         }
-        if (value.get_type() == Variant::ARRAY) {
-            auto list = result->get_list_property(entry.first);
-            if (list.is_null()) return nullptr;
-            const Array presets = value;
-            Array items;
-            String inferred;
-            auto initial = list->get_item(0);
-            if (initial.is_valid()) inferred = initial->get_view_model_name();
-            for (int64_t i = 0; i < presets.size(); ++i) {
-                if (presets[i].get_type() != Variant::OBJECT) return nullptr;
-                Ref<RiveViewModelPreset> item = presets[i];
-                if (item.is_null() || (item->view_model_name.is_empty() && inferred.is_empty())) return nullptr;
-                auto instantiated = item->instantiate_recursive(p_file, String(), inferred, p_active, p_depth + 1);
-                if (instantiated.is_null()) return nullptr;
-                items.push_back(instantiated);
+        overrides[path] = values[key];
+    }
+    Array paths = overrides.keys();
+    paths.sort();
+    for (int i = 0; i < paths.size(); ++i) {
+        const String path = r_paths.translate(paths[i]);
+        const String label = p_label + String(".") + String(paths[i]);
+        const auto apply_value = [&]() {
+            if (path.is_empty()) return false;
+            const Variant &value = overrides[paths[i]];
+            if (value.get_type() == Variant::ARRAY) {
+                return p_context.apply_list(result->get_list_property(path), value, path, label, r_paths);
             }
-            if (!list->set_items(items)) return nullptr;
-        } else if (!result->set_property_value(entry.first, value)) return nullptr;
+            const Dictionary info = result->get_property_info(path);
+            if (info.is_empty() || String(info["type"]) == "trigger" || bool(info["read_only"])) return false;
+            if (value.get_type() == Variant::OBJECT) {
+                const Ref<RiveViewModelPreset> child = value;
+                if (child.is_valid()) {
+                    const auto previous = result->get_view_model_property(path);
+                    if (previous.is_null()) return false;
+                    RestorePaths child_paths;
+                    const auto restored = child->instantiate_recursive(p_context, String(), previous->get_view_model_name(), label, child_paths);
+                    if (restored.is_null() || !result->replace_view_model(path, restored)) return false;
+                    r_paths.replace_branch(path, child_paths);
+                    return true;
+                }
+                const Ref<Resource> resource = value;
+                if (static_cast<Object *>(value) && resource.is_null()) return false;
+            }
+            return result->set_property_value(path, value);
+        };
+        if (apply_value()) continue;
+        if (!p_context.recover) return nullptr;
+        _warn_restore(p_context.warnings, label, "skipped an incompatible property value or preset.");
     }
     return result;
 }

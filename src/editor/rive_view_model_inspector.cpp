@@ -221,7 +221,7 @@ void RiveViewModelInspector::_update_ui() {
     Dictionary current_values;
     if (control) {
         for (const PropertyEntry &entry : all_props) {
-            if (control->has_property_override(entry.path)) current_values[entry.path] = control->get_property_override(entry.path);
+            if (control->has_property_override(entry.path)) current_values[entry.path] = control->get_property_value(entry.path);
         }
     }
 
@@ -633,19 +633,13 @@ bool RiveViewModelInspector::_snapshot_list(const String &p_path, Array &r_items
 }
 
 void RiveViewModelInspector::_commit_list(const String &p_path, const Array &p_items) {
-    const String path = RiveViewModelInstance::canonicalize_property_path(p_path);
     if (RiveControl *control = _get_control()) {
-        Dictionary values = control->get_property_values().duplicate(true);
-        Array keys = values.keys();
-        for (int index = 0; index < keys.size(); ++index) {
-            String key = keys[index];
-            if (key.begins_with(path + String("[")) || key.begins_with(path + String("."))) {
-                values.erase(key);
-            }
-        }
+        const String path = control->_saved_property_path(p_path);
+        if (path.is_empty()) return;
+        Dictionary values = control->_property_values_without_override(p_path, true);
         values[path] = p_items;
         edit_error = String();
-        _commit_values(values, path, false);
+        _commit_values(values, p_path, false);
     }
     _queue_refresh();
 }
@@ -775,12 +769,18 @@ void RiveViewModelInspector::_refresh() {
 
 void RiveViewModelInspector::_commit_value(const String &path, const Variant &value) {
     if (RiveControl *control = _get_control()) {
-        const String key = RiveViewModelInstance::canonicalize_property_path(path);
-        Dictionary values = control->get_property_values().duplicate(true);
+        const String key = control->_saved_property_path(path);
+        if (key.is_empty()) {
+            edit_error = "Reset the containing list before saving overrides for this item.";
+            _queue_refresh();
+            return;
+        }
+        Dictionary values = control->get_property_values();
         if (values.has(key) && Variant(values[key]) == value) {
             return;
         }
         values[key] = value;
+        edit_error = String();
         _commit_values(values, path);
     }
 }
@@ -789,28 +789,25 @@ void RiveViewModelInspector::_commit_values(const Dictionary &values, const Stri
     RiveControl *control = _get_control();
     if (!control) return;
 
-    const Dictionary previous = control->get_property_values().duplicate(true);
-    const Dictionary updated = values.duplicate(true);
     applying_edit = true;
     EditorInterface *editor = EditorInterface::get_singleton();
     EditorUndoRedoManager *undo_redo = editor ? editor->get_editor_undo_redo() : nullptr;
     if (undo_redo) {
         const String action_name = "Set Rive " + path + " (" + String::num_uint64(control->get_instance_id()) + ")";
         undo_redo->create_action(action_name, p_merge ? UndoRedo::MERGE_ENDS : UndoRedo::MERGE_DISABLE, control);
-        undo_redo->add_do_method(control, "set_property_values", updated);
-        undo_redo->add_undo_method(control, "set_property_values", previous);
+        undo_redo->add_do_method(control, "set_property_values", values);
+        undo_redo->add_undo_method(control, "_restore_property_values", control->get_property_values());
         undo_redo->commit_action();
     } else {
-        control->set_property_values(updated);
+        control->set_property_values(values);
     }
     applying_edit = false;
 }
 
 void RiveViewModelInspector::_on_reset_property(String path) {
     if (RiveControl *control = _get_control()) {
-        Dictionary values = control->get_property_values().duplicate(true);
-        values.erase(RiveViewModelInstance::canonicalize_property_path(path));
-        _commit_values(values, path);
+        edit_error = String();
+        _commit_values(control->_property_values_without_override(path), path);
         _queue_refresh();
     }
 }

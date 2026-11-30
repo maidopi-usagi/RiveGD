@@ -58,6 +58,8 @@ private:
     Ref<RiveTextureTarget> texture_target;
     Dictionary property_values;
     Dictionary property_defaults;
+    RiveViewModelPreset::RestorePaths preset_restore_paths;
+    RiveViewModelPreset::RestorePaths property_restore_paths;
     String artboard_name;
     String animation_name;
     String state_machine_name;
@@ -93,8 +95,10 @@ protected:
 
     void _render_rive();
     rive::Mat2D _get_rive_transform() const;
-    void _apply_property_values();
-    bool _apply_property_value(const String &p_path, const Variant &p_value, bool p_replay = false);
+    void _apply_property_values(bool p_restore_lists = true, PackedStringArray *p_warnings = nullptr, bool p_drop_triggers = false);
+    bool _apply_property_value(const String &p_path, const Variant &p_value);
+    void _set_property_values(const Dictionary &p_values, bool p_validate_lists);
+    void _restore_property_values(const Dictionary &p_values);
     void _on_rive_file_changed();
     Error _fail_load(Error p_error, const String &p_message);
     void _invalidate_rive();
@@ -160,6 +164,8 @@ public:
 
     void set_property_values(const Dictionary &p_values);
     Dictionary get_property_values() const;
+    String _saved_property_path(const String &p_path) const;
+    Dictionary _property_values_without_override(const String &p_path, bool p_clear_children = false) const;
 
     Error load_file();
 

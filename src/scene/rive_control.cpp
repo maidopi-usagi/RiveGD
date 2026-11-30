@@ -40,6 +40,9 @@
 using namespace godot;
 
 namespace {
+using RestorePaths = RiveViewModelPreset::RestorePaths;
+using RestoreContext = RiveViewModelPreset::RestoreContext;
+
 bool is_persistent_override(const Variant &p_value, int p_depth = 0) {
     if (p_depth > 32) return false;
     if (p_value.get_type() == Variant::OBJECT) {
@@ -71,26 +74,45 @@ Variant copy_override_containers(const Variant &p_value) {
     return p_value;
 }
 
-bool instantiate_list_items(const Array &p_presets, const Ref<RiveFile> &p_file, Array &r_items) {
-    if (p_presets.size() > 1000) return false;
-    for (int i = 0; i < p_presets.size(); ++i) {
-        const Ref<RiveViewModelPreset> preset = p_presets[i];
-        if (preset.is_null()) return false;
-        const auto item = preset->instantiate(p_file);
-        if (item.is_null()) return false;
-        r_items.push_back(item);
+void erase_list_item_overrides(Dictionary &r_values, const String &p_list_path) {
+    const String prefix = p_list_path + String(".");
+    const Array keys = r_values.keys();
+    for (int i = 0; i < keys.size(); ++i) {
+        if (String(keys[i]).begins_with(prefix)) r_values.erase(keys[i]);
     }
-    return true;
 }
 
-bool apply_list_presets(const Ref<RiveViewModelInstance> &p_vm, const Dictionary &p_values, const Ref<RiveFile> &p_file) {
+Ref<RiveViewModelInstance> restore_view_model(const Ref<RiveViewModelPreset> &p_preset, const Ref<RiveFile> &p_file,
+        const String &p_artboard, const Ref<RiveViewModelInstance> &p_default, RestorePaths &r_paths,
+        PackedStringArray *p_warnings = nullptr) {
+    if (p_preset.is_null()) return p_default;
+    const auto preset = p_preset->_restore(p_file, p_artboard, r_paths, p_warnings);
+    if (preset.is_null() || (p_default.is_valid() &&
+            preset->_get_native_instance()->viewModelId() != p_default->_get_native_instance()->viewModelId())) {
+        RiveViewModelPreset::_warn_restore(p_warnings, "View Model Preset", "incompatible with the selected artboard; kept its original binding.");
+        r_paths.list_indices.clear();
+        return p_default;
+    }
+    return preset;
+}
+
+bool apply_list_presets(const Ref<RiveViewModelInstance> &p_vm, const Dictionary &p_values, const Ref<RiveFile> &p_file,
+        RestorePaths &r_paths, PackedStringArray *p_warnings = nullptr, const Dictionary *p_previous = nullptr) {
     Array paths = p_values.keys();
     paths.sort();
     for (int i = 0; i < paths.size(); ++i) {
         const Variant value = p_values[paths[i]];
         if (value.get_type() != Variant::ARRAY) continue;
-        Array items;
-        if (p_vm.is_null() || !instantiate_list_items(value, p_file, items) || !p_vm->set_property_value(paths[i], items)) return false;
+        const String path = r_paths.translate(paths[i]);
+        const bool strict = p_previous && p_previous->get(paths[i], Variant()) != value;
+        if (path.is_empty()) {
+            if (strict) return false;
+            RiveViewModelPreset::_warn_restore(p_warnings, paths[i], "skipped a list under an unavailable item.");
+            continue;
+        }
+        const auto list = p_vm.is_valid() ? p_vm->get_list_property(path) : Ref<RiveViewModelList>();
+        RestoreContext context{p_file, !strict, p_warnings};
+        if (!context.apply_list(list, value, path, paths[i], r_paths)) return false;
     }
     return true;
 }
@@ -273,6 +295,7 @@ void RiveControl::_bind_methods()
     ClassDB::bind_method(D_METHOD("bind_view_model", "instance"), &RiveControl::bind_view_model);
 
     ClassDB::bind_method(D_METHOD("set_property_values", "values"), &RiveControl::set_property_values);
+    ClassDB::bind_method(D_METHOD("_restore_property_values", "values"), &RiveControl::_restore_property_values);
     ClassDB::bind_method(D_METHOD("get_property_values"), &RiveControl::get_property_values);
 
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "rive_file", PROPERTY_HINT_RESOURCE_TYPE, "RiveFile"), "set_rive_file", "get_rive_file");
@@ -604,6 +627,8 @@ void RiveControl::set_rive_file(const Ref<RiveFile> &p_file)
         if (ObjectDB::get_instance(self_id) != this) return;
         loading = false;
         property_defaults.clear();
+        preset_restore_paths.list_indices.clear();
+        property_restore_paths.list_indices.clear();
         intrinsic_size = Vector2();
         load_error = "";
         if (texture_target.is_valid()) texture_target->clear();
@@ -748,33 +773,28 @@ Error RiveControl::load_file()
     if (!state_machine_name.is_empty() && animation_name.is_empty() && !artboard->stateMachine(state_machine_name.utf8().get_data())) {
         return _fail_load(ERR_DOES_NOT_EXIST, "State machine '" + state_machine_name + "' was not found.");
     }
-    Ref<RiveViewModelInstance> preset_vm;
-    if (view_model_preset.is_valid()) {
-        preset_vm = view_model_preset->instantiate(rive_file, artboard_name);
-        if (preset_vm.is_null() || preset_vm->_get_native_file().get() != file || !preset_vm->_get_native_instance()) {
-            return _fail_load(ERR_INVALID_DATA, "The ViewModel preset is incompatible with the selected Rive file/artboard.");
-        }
-        auto expected_vm = file ? file->createViewModelInstance(artboard.get()) : nullptr;
-        if (expected_vm && expected_vm->viewModelId() != preset_vm->_get_native_instance()->viewModelId()) {
-            return _fail_load(ERR_INVALID_DATA, "The ViewModel preset definition does not match the selected artboard.");
-        }
-    }
     rive::rcp<rive::File> retained_file;
     if (file) { file->ref(); retained_file = rive::rcp<rive::File>(file); }
     Ref<RivePlayer> player;
     player.instantiate();
     player->configure_playback(animation_name, state_machine_name);
     player->set_artboard(std::move(artboard), retained_file);
-    if (preset_vm.is_valid() && !player->bind_view_model(preset_vm)) {
-        return _fail_load(ERR_INVALID_DATA, "Failed to bind the ViewModel preset.");
+    PackedStringArray warnings;
+    RestorePaths preset_paths;
+    const auto default_vm = player->get_rive_view_model_instance();
+    const auto restored_vm = restore_view_model(view_model_preset, rive_file, artboard_name, default_vm, preset_paths, &warnings);
+    if (restored_vm != default_vm && !player->bind_view_model(restored_vm)) {
+        RiveViewModelPreset::_warn_restore(&warnings, "View Model Preset", "could not bind the preset; kept the artboard's original binding.");
+        preset_paths.list_indices.clear();
     }
-    if (!apply_list_presets(player->get_rive_view_model_instance(), property_values, rive_file)) {
-        return _fail_load(ERR_INVALID_DATA, "A saved ViewModel list contains invalid item presets or an incompatible property path.");
-    }
+    RestorePaths restored_paths = preset_paths;
+    apply_list_presets(player->get_rive_view_model_instance(), property_values, rive_file, restored_paths, &warnings);
     loading = true;
     _disconnect_player_signals(rive_player);
     rive_player = player;
     _connect_player_signals(rive_player);
+    preset_restore_paths = std::move(preset_paths);
+    property_restore_paths = std::move(restored_paths);
     intrinsic_size = Vector2(rive_player->get_artboard()->originalWidth(), rive_player->get_artboard()->originalHeight());
     property_defaults.clear();
     Ref<RiveViewModelInstance> vm = get_view_model_instance();
@@ -783,8 +803,9 @@ Error RiveControl::load_file()
         int count = 0;
         collect_properties(vm, vm->_get_native_instance().get(), "", nullptr, &property_defaults, ancestors, count);
     }
-    _apply_property_values();
+    _apply_property_values(false, &warnings);
     if (ObjectDB::get_instance(self_id) != this) return OK;
+    for (int i = 0; i < warnings.size(); ++i) WARN_PRINT("RiveControl: " + warnings[i]);
     _update_layout();
     player->advance(0.0f);
     if (ObjectDB::get_instance(self_id) != this) return OK;
@@ -844,8 +865,17 @@ PackedStringArray RiveControl::get_artboard_list() const
 }
 
 void RiveControl::set_property_values(const Dictionary &p_values) {
+    _set_property_values(p_values, true);
+}
+
+void RiveControl::_restore_property_values(const Dictionary &p_values) {
+    _set_property_values(p_values, false);
+}
+
+void RiveControl::_set_property_values(const Dictionary &p_values, bool p_validate_lists) {
     const ObjectID self_id(get_instance_id());
     Dictionary normalized_values;
+    bool changed_list = false;
     const Array keys = p_values.keys();
     for (int i = 0; i < keys.size(); ++i) {
         const Variant key = keys[i];
@@ -853,7 +883,8 @@ void RiveControl::set_property_values(const Dictionary &p_values) {
             WARN_PRINT("RiveControl override keys must be nonempty property path strings.");
             return;
         }
-        if (!is_persistent_override(p_values[keys[i]])) {
+        const Variant value = p_values[key];
+        if (!is_persistent_override(value)) {
             WARN_PRINT("RiveControl overrides require scene-serializable values. Use item presets for saved lists and the ViewModel API for runtime handles.");
             return;
         }
@@ -862,22 +893,21 @@ void RiveControl::set_property_values(const Dictionary &p_values) {
             WARN_PRINT("RiveControl override paths must have valid nonempty segments and list indexes.");
             return;
         }
-        if (normalized_values.has(path) && Variant(normalized_values[path]) != Variant(p_values[key])) {
+        if (normalized_values.has(path) && Variant(normalized_values[path]) != value) {
             WARN_PRINT("Conflicting RiveControl override aliases: the dictionary was not changed.");
             return;
         }
-        normalized_values[path] = p_values[key];
+        normalized_values[path] = value;
+        if (value.get_type() == Variant::ARRAY && property_values.get(path, Variant()) != value) changed_list = true;
     }
-    if (rive_player.is_valid() && rive_player->get_artboard()) {
-        bool has_lists = false;
-        for (int i = 0; i < keys.size(); ++i) has_lists |= p_values[keys[i]].get_type() == Variant::ARRAY;
-        if (has_lists) {
-            const auto candidate = view_model_preset.is_valid() ? view_model_preset->instantiate(rive_file, artboard_name) :
-                    rive_file->instantiate_view_model_for_artboard(artboard_name);
-            if (!apply_list_presets(candidate, normalized_values, rive_file)) {
-                WARN_PRINT("Invalid saved list presets: overrides were not changed.");
-                return;
-            }
+    const bool has_artboard = rive_file.is_valid() && rive_player.is_valid() && rive_player->get_artboard();
+    if (has_artboard && changed_list && p_validate_lists) {
+        RestorePaths candidate_paths;
+        const auto default_vm = rive_file->instantiate_view_model_for_artboard(artboard_name);
+        const auto candidate = restore_view_model(view_model_preset, rive_file, artboard_name, default_vm, candidate_paths);
+        if (!apply_list_presets(candidate, normalized_values, rive_file, candidate_paths, nullptr, &property_values)) {
+            WARN_PRINT("Invalid saved list presets: overrides were not changed.");
+            return;
         }
     }
     const Dictionary previous_values = property_values;
@@ -891,14 +921,14 @@ void RiveControl::set_property_values(const Dictionary &p_values) {
     }
     rive_integration::assign_deep_dictionary_copy(property_values, normalized_values);
     _update_preset_connections();
-    if (removed_override && rive_file.is_valid() && rive_player.is_valid() && rive_player->get_artboard()) {
+    if (has_artboard && (removed_override || (changed_list && !p_validate_lists))) {
         if (load_file() != OK) {
             if (ObjectDB::get_instance(self_id) != this) return;
             property_values = previous_values;
             _update_preset_connections();
         }
     } else {
-        _apply_property_values();
+        _apply_property_values(true, nullptr, p_validate_lists);
     }
     if (ObjectDB::get_instance(self_id) != this) return;
     emit_signal("property_values_changed");
@@ -911,21 +941,36 @@ Dictionary RiveControl::get_property_values() const {
     return property_values.duplicate(true);
 }
 
-void RiveControl::_apply_property_values() {
+void RiveControl::_apply_property_values(bool p_restore_lists, PackedStringArray *p_warnings, bool p_drop_triggers) {
     if (!rive_player.is_valid()) return;
     const ObjectID self_id(get_instance_id());
-
-    PackedStringArray parent_first_paths;
-    const Array keys = property_values.keys();
-    for (int i = 0; i < keys.size(); ++i) {
-        const Variant key = keys[i];
-        if (key.get_type() == Variant::STRING || key.get_type() == Variant::STRING_NAME) {
-            parent_first_paths.push_back(String(key));
-        }
+    const Ref<RiveViewModelInstance> vm = get_view_model_instance();
+    const Dictionary values = property_values.duplicate(false);
+    if (p_restore_lists) {
+        RestorePaths paths = preset_restore_paths;
+        const Ref<RiveFile> file = rive_file;
+        apply_list_presets(vm, values, file, paths);
+        if (ObjectDB::get_instance(self_id) != this) return;
+        property_restore_paths = std::move(paths);
     }
-    parent_first_paths.sort();
-    for (int i = 0; i < parent_first_paths.size(); ++i) {
-        _apply_property_value(parent_first_paths[i], property_values[parent_first_paths[i]], true);
+
+    Array paths = values.keys();
+    paths.sort();
+    for (int i = 0; i < paths.size(); ++i) {
+        const Variant value = values[paths[i]];
+        if (value.get_type() == Variant::ARRAY) continue;
+        const String path = property_restore_paths.translate(paths[i]);
+        if (!path.is_empty() && vm.is_valid()) {
+            if (vm->get_trigger_property(path).is_valid()) {
+                if (p_drop_triggers) property_values.erase(paths[i]);
+                continue;
+            }
+            if (vm->set_property_value(path, value)) {
+                if (ObjectDB::get_instance(self_id) != this) return;
+                continue;
+            }
+        }
+        RiveViewModelPreset::_warn_restore(p_warnings, paths[i], "skipped an incompatible ViewModel override.");
         if (ObjectDB::get_instance(self_id) != this) return;
     }
 }
@@ -1337,7 +1382,7 @@ String RiveControl::get_state_machine_name() const
     return state_machine_name;
 }
 
-bool RiveControl::_apply_property_value(const String &p_path, const Variant &p_value, bool p_replay)
+bool RiveControl::_apply_property_value(const String &p_path, const Variant &p_value)
 {
     const String path = RiveViewModelInstance::canonicalize_property_path(p_path);
     if (path.is_empty()) return false;
@@ -1346,16 +1391,16 @@ bool RiveControl::_apply_property_value(const String &p_path, const Variant &p_v
 
     Ref<RiveViewModelTrigger> trigger = vm->get_trigger_property(path);
     if (trigger.is_valid()) {
-        property_values.erase(path);
-        if (p_replay) return true;
         if (p_value.get_type() != Variant::BOOL) return false;
+        property_values.erase(_saved_property_path(path));
         if (bool(p_value)) trigger->fire();
         return true;
     }
 
     if (p_value.get_type() == Variant::ARRAY) {
-        Array items;
-        return instantiate_list_items(p_value, rive_file, items) && vm->set_property_value(path, items);
+        RestoreContext context{rive_file, false};
+        RestorePaths paths;
+        return context.apply_list(vm->get_list_property(path), p_value, path, path, paths);
     }
     return vm->set_property_value(path, p_value);
 }
@@ -1363,7 +1408,8 @@ bool RiveControl::_apply_property_value(const String &p_path, const Variant &p_v
 bool RiveControl::set_property_value(const String &p_property_path, const Variant &p_value)
 {
     const String path = RiveViewModelInstance::canonicalize_property_path(p_property_path);
-    if (path.is_empty() || !is_persistent_override(p_value)) return false;
+    const String saved = _saved_property_path(path);
+    if (saved.is_empty() || !is_persistent_override(p_value)) return false;
 
     const ObjectID self_id(get_instance_id());
     Ref<RiveViewModelInstance> vm = get_view_model_instance();
@@ -1371,11 +1417,14 @@ bool RiveControl::set_property_value(const String &p_property_path, const Varian
         if (!_apply_property_value(path, p_value)) return false;
         if (ObjectDB::get_instance(self_id) != this) return true;
         if (vm->get_trigger_property(path).is_null()) {
-            property_values[path] = copy_override_containers(p_value);
+            if (p_value.get_type() == Variant::ARRAY && property_restore_paths.replace_branch(path, {})) {
+                erase_list_item_overrides(property_values, saved);
+            }
+            property_values[saved] = copy_override_containers(p_value);
         }
     } else {
         if (rive_player.is_valid() && rive_player->get_artboard()) return false;
-        property_values[path] = copy_override_containers(p_value);
+        property_values[saved] = copy_override_containers(p_value);
     }
     _invalidate_rive();
     emit_signal("property_values_changed");
@@ -1395,16 +1444,23 @@ Variant RiveControl::get_property_value(const String &p_property_path) const
 }
 
 Variant RiveControl::get_property_override(const String &p_property_path) const {
-    const String path = RiveViewModelInstance::canonicalize_property_path(p_property_path);
+    const String path = _saved_property_path(p_property_path);
     return property_values.has(path) ? copy_override_containers(property_values[path]) : Variant();
 }
-bool RiveControl::has_property_override(const String &p_property_path) const { return property_values.has(RiveViewModelInstance::canonicalize_property_path(p_property_path)); }
-void RiveControl::clear_property_override(const String &p_property_path) {
-    const String path = RiveViewModelInstance::canonicalize_property_path(p_property_path);
-    if (!property_values.has(path)) return;
+String RiveControl::_saved_property_path(const String &p_path) const {
+    return property_restore_paths.translate(RiveViewModelInstance::canonicalize_property_path(p_path), true);
+}
+bool RiveControl::has_property_override(const String &p_property_path) const { return property_values.has(_saved_property_path(p_property_path)); }
+Dictionary RiveControl::_property_values_without_override(const String &p_path, bool p_clear_children) const {
+    const String key = _saved_property_path(p_path);
     Dictionary values = get_property_values();
-    values.erase(path);
-    set_property_values(values);
+    if (p_clear_children || values.get(key, Variant()).get_type() == Variant::ARRAY) erase_list_item_overrides(values, key);
+    values.erase(key);
+    return values;
+}
+
+void RiveControl::clear_property_override(const String &p_property_path) {
+    if (has_property_override(p_property_path)) set_property_values(_property_values_without_override(p_property_path));
 }
 
 void RiveControl::set_text_value(const String &p_property_path, const String &p_value)
@@ -1490,7 +1546,7 @@ bool RiveControl::_get(const StringName &p_name, Variant &r_ret) const
 
     const String path = RiveViewModelInstance::canonicalize_property_path(name.substr(String(RiveConstants::PROPERTY_PREFIX).length()));
     Ref<RiveViewModelInstance> vm = get_view_model_instance();
-    if (!property_values.has(path) && (vm.is_null() || !vm->has_property(path))) return false;
+    if (!has_property_override(path) && (vm.is_null() || !vm->has_property(path))) return false;
     r_ret = get_property_value(path);
     return true;
 }
@@ -1507,7 +1563,7 @@ bool RiveControl::_set(const StringName &p_name, const Variant &p_value)
             const ObjectID self_id(get_instance_id());
             if (!_apply_property_value(path, p_value)) return false;
             if (ObjectDB::get_instance(self_id) != this) return true;
-            property_values.erase(path);
+            property_values.erase(_saved_property_path(path));
             _invalidate_rive();
             emit_signal("property_values_changed");
         }

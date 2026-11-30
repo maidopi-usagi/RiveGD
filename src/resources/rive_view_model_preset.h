@@ -3,18 +3,41 @@
 
 #include "rive_file.h"
 #include "../scene/rive_view_model.h"
+#include <godot_cpp/templates/hash_map.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
 #include <unordered_set>
 
 class RiveViewModelPreset : public Resource {
     GDCLASS(RiveViewModelPreset, Resource);
+
+public:
+    struct RestorePaths {
+        HashMap<String, PackedInt32Array> list_indices;
+        String translate(const String &p_path, bool p_to_saved = false) const;
+        bool replace_branch(const String &p_path, const RestorePaths &p_branch);
+    };
+
+    struct RestoreContext {
+        Ref<RiveFile> file;
+        bool recover;
+        PackedStringArray *warnings = nullptr;
+        std::unordered_set<const RiveViewModelPreset *> active = {};
+        bool apply_list(const Ref<RiveViewModelList> &p_list, const Array &p_presets,
+                const String &p_path, const String &p_label, RestorePaths &r_paths);
+    };
+
+    Ref<RiveViewModelInstance> _restore(const Ref<RiveFile> &p_file, const String &p_artboard,
+            RestorePaths &r_paths, PackedStringArray *p_warnings) const;
+    static void _warn_restore(PackedStringArray *p_warnings, const String &p_path, const String &p_message);
+
+private:
     String view_model_name;
     String instance_name;
     int instance_index = -1;
     bool blank = false;
     Dictionary values;
-    Ref<RiveViewModelInstance> instantiate_recursive(const Ref<RiveFile> &p_file,
-            const String &p_artboard, const String &p_inferred_model,
-            std::unordered_set<const RiveViewModelPreset *> &p_active, int p_depth) const;
+    Ref<RiveViewModelInstance> instantiate_recursive(RestoreContext &p_context, const String &p_artboard,
+            const String &p_inferred_model, const String &p_label, RestorePaths &r_paths) const;
 protected:
     static void _bind_methods();
 public:
