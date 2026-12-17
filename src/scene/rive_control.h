@@ -58,6 +58,15 @@ private:
     Ref<RiveTextureTarget> texture_target;
     Dictionary property_values;
     Dictionary property_defaults;
+    struct FocusProperty {
+        Ref<RiveFocusData> target;
+        StringName field;
+        String key;
+        Variant initial;
+        bool apply(const Variant &p_value, Dictionary *p_overrides = nullptr) const;
+    };
+    HashMap<StringName, FocusProperty> focus_properties;
+    Dictionary focus_overrides;
     RiveViewModelPreset::RestorePaths preset_restore_paths;
     RiveViewModelPreset::RestorePaths property_restore_paths;
     String artboard_name;
@@ -109,6 +118,8 @@ protected:
     void _on_mouse_exited();
     void _on_joy_connection_changed(int p_device, bool p_connected);
     void _refresh_property_schema();
+    void _load_focus_targets();
+    void _apply_focus_overrides();
     void _sync_keyboard(bool p_release = false);
     void _on_player_changed();
     void _connect_player_signals(const Ref<RivePlayer> &p_player);

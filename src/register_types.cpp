@@ -20,6 +20,7 @@
 #include "scene/rive_canvas_2d.h"
 #include "scene/rive_raw.h"
 #include "scene/rive_player.h"
+#include "scene/rive_focus_data.h"
 #include "scene/rive_view_model.h"
 #include "scene/rive_binding.h"
 #include "renderer/rive_texture_target.h"
@@ -51,6 +52,7 @@ void initialize_rive_module(ModuleInitializationLevel p_level) {
         ClassDB::register_class<RiveRaw>();
         ClassDB::register_class<RiveCanvas2D>();
         
+        ClassDB::register_class<RiveFocusData>();
         ClassDB::register_class<RivePlayer>();
         ClassDB::register_class<RiveTextureTarget>();
         ClassDB::register_class<RiveOutputTexture>();

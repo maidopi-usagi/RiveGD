@@ -627,6 +627,7 @@ void RiveControl::set_rive_file(const Ref<RiveFile> &p_file)
         if (ObjectDB::get_instance(self_id) != this) return;
         loading = false;
         property_defaults.clear();
+        focus_properties.clear();
         preset_restore_paths.list_indices.clear();
         property_restore_paths.list_indices.clear();
         intrinsic_size = Vector2();
@@ -808,6 +809,8 @@ Error RiveControl::load_file()
     for (int i = 0; i < warnings.size(); ++i) WARN_PRINT("RiveControl: " + warnings[i]);
     _update_layout();
     player->advance(0.0f);
+    if (ObjectDB::get_instance(self_id) != this) return OK;
+    _load_focus_targets();
     if (ObjectDB::get_instance(self_id) != this) return OK;
     load_error = "";
     _invalidate_rive();
@@ -1114,6 +1117,8 @@ void RiveControl::reset() {
         player->reset();
         if (ObjectDB::get_instance(self_id) != this) return;
         _apply_property_values();
+        if (ObjectDB::get_instance(self_id) != this) return;
+        _apply_focus_overrides();
         if (ObjectDB::get_instance(self_id) != this) return;
         _update_layout();
     }
@@ -1519,8 +1524,55 @@ void RiveControl::set_list_value(const String &p_property_path, const Array &p_v
     set_property_value(p_property_path, p_value);
 }
 
+bool RiveControl::FocusProperty::apply(const Variant &p_value, Dictionary *p_overrides) const {
+    if (p_value.get_type() != initial.get_type() || !target->is_valid()) return false;
+    if (p_value.get_type() == Variant::INT &&
+            (int64_t(p_value) < RiveFocusData::PARENT_SCOPE || int64_t(p_value) > RiveFocusData::STOP)) return false;
+    if (p_overrides) {
+        if (p_value == initial) p_overrides->erase(key);
+        else (*p_overrides)[key] = p_value;
+    }
+    const Ref<RiveFocusData> active = target;
+    active->set(field, p_value);
+    return true;
+}
+
+void RiveControl::_load_focus_targets() {
+    focus_properties.clear();
+    const auto targets = rive_player->get_focus_targets();
+    if (targets.is_empty()) return;
+    const String scope = String::utf8(rive_player->get_artboard()->name().c_str()).uri_encode() + "/";
+    for (const auto &target : targets) {
+        for (const char *field : { "focusable", "traversable", "behavior" }) {
+            const String path = target.key + String("/") + field;
+            focus_properties.insert(String("rive_focus/") + path, { target.value, field, scope + path, target.value->get(field) });
+        }
+    }
+    _apply_focus_overrides();
+}
+
+void RiveControl::_apply_focus_overrides() {
+    if (focus_overrides.is_empty()) return;
+    const ObjectID self_id(get_instance_id());
+    const Ref<RivePlayer> player = rive_player;
+    for (const auto &entry : focus_properties) {
+        const auto &property = entry.value;
+        if (!focus_overrides.has(property.key)) continue;
+        property.apply(focus_overrides[property.key]);
+        if (ObjectDB::get_instance(self_id) != this || rive_player != player || !player->get_artboard()) return;
+    }
+}
+
 void RiveControl::_get_property_list(List<PropertyInfo> *p_list) const
 {
+    if (!focus_overrides.is_empty()) {
+        p_list->push_back(PropertyInfo(Variant::DICTIONARY, "focus_overrides", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE));
+    }
+    for (const auto &entry : focus_properties) {
+        const bool behavior = entry.value.initial.get_type() == Variant::INT;
+        p_list->push_back(PropertyInfo(entry.value.initial.get_type(), entry.key,
+                behavior ? PROPERTY_HINT_ENUM : PROPERTY_HINT_NONE, behavior ? RiveFocusData::BEHAVIOR_HINT : "", PROPERTY_USAGE_EDITOR));
+    }
     Ref<RiveViewModelInstance> vm = get_view_model_instance();
     if (vm.is_null()) return;
     std::vector<rive::ViewModelInstance *> ancestors;
@@ -1529,11 +1581,16 @@ void RiveControl::_get_property_list(List<PropertyInfo> *p_list) const
 }
 
 bool RiveControl::_property_can_revert(const StringName &p_name) const {
+    if (focus_properties.has(p_name)) return true;
     const String name = p_name;
     return name.begins_with(RiveConstants::PROPERTY_PREFIX) &&
             property_defaults.has(RiveViewModelInstance::canonicalize_property_path(name.substr(String(RiveConstants::PROPERTY_PREFIX).length())));
 }
 bool RiveControl::_property_get_revert(const StringName &p_name, Variant &r_ret) const {
+    if (const auto *property = focus_properties.getptr(p_name)) {
+        r_ret = property->initial;
+        return true;
+    }
     if (!_property_can_revert(p_name)) return false;
     r_ret = property_defaults[RiveViewModelInstance::canonicalize_property_path(String(p_name).substr(String(RiveConstants::PROPERTY_PREFIX).length()))];
     return true;
@@ -1541,6 +1598,14 @@ bool RiveControl::_property_get_revert(const StringName &p_name, Variant &r_ret)
 
 bool RiveControl::_get(const StringName &p_name, Variant &r_ret) const
 {
+    if (p_name == StringName("focus_overrides")) {
+        r_ret = focus_overrides.duplicate();
+        return true;
+    }
+    if (const auto *property = focus_properties.getptr(p_name)) {
+        r_ret = property->target->get(property->field);
+        return true;
+    }
     const String name = p_name;
     if (!name.begins_with(RiveConstants::PROPERTY_PREFIX)) return false;
 
@@ -1553,6 +1618,15 @@ bool RiveControl::_get(const StringName &p_name, Variant &r_ret) const
 
 bool RiveControl::_set(const StringName &p_name, const Variant &p_value)
 {
+    if (p_name == StringName("focus_overrides")) {
+        if (p_value.get_type() != Variant::DICTIONARY) return false;
+        rive_integration::assign_deep_dictionary_copy(focus_overrides, p_value);
+        _apply_focus_overrides();
+        return true;
+    }
+    if (const auto *property = focus_properties.getptr(p_name)) {
+        return property->apply(p_value, &focus_overrides);
+    }
     const String name = p_name;
     if (!name.begins_with(RiveConstants::PROPERTY_PREFIX)) return false;
     const String path = RiveViewModelInstance::canonicalize_property_path(name.substr(String(RiveConstants::PROPERTY_PREFIX).length()));

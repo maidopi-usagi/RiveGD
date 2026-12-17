@@ -17,6 +17,7 @@
 #include <rive/viewmodel/viewmodel_instance.hpp>
 #include <rive/renderer.hpp>
 #include "rive_view_model.h"
+#include "rive_focus_data.h"
 
 using namespace godot;
 namespace rive { class TextSelectionController; }
@@ -95,6 +96,9 @@ public:
     bool pointer_move(Vector2 position, const rive::Mat2D &transform, int pointer_id = 0);
     bool pointer_exit(int pointer_id = 0);
     bool scroll(Vector2 position, Vector2 delta, const rive::Mat2D &transform);
+    HashMap<String, Ref<RiveFocusData>> get_focus_targets(const String &p_target = "") const;
+    Ref<RiveFocusData> get_focus_data(const String &p_name, const String &p_path = "") const;
+    Dictionary get_focus_data_list() const;
     bool focus_next();
     bool focus_previous();
     bool focus_direction(int direction);

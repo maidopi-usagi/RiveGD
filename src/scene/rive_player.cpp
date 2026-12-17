@@ -69,6 +69,8 @@ void RivePlayer::_bind_methods() {
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "volume", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_volume", "get_volume");
     ClassDB::bind_method(D_METHOD("set_text_run", "name", "value", "path"), &RivePlayer::set_text_run, DEFVAL(String()));
     ClassDB::bind_method(D_METHOD("get_text_run", "name", "path"), &RivePlayer::get_text_run, DEFVAL(String()));
+    ClassDB::bind_method(D_METHOD("get_focus_data", "name", "path"), &RivePlayer::get_focus_data, DEFVAL(String()));
+    ClassDB::bind_method(D_METHOD("get_focus_data_list"), &RivePlayer::get_focus_data_list);
     ClassDB::bind_method(D_METHOD("focus_next"), &RivePlayer::focus_next);
     ClassDB::bind_method(D_METHOD("focus_previous"), &RivePlayer::focus_previous);
     ClassDB::bind_method(D_METHOD("focus_direction", "direction"), &RivePlayer::focus_direction);
