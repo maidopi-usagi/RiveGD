@@ -54,7 +54,7 @@ jobs:
           configurations = [
               {
                   "name": "macos-universal",
-                  "runner": "macos-14",
+                  "runner": "macos-15",
                   "platform": "macos",
                   "shader_platform": "macos",
                   "arch": "universal",
